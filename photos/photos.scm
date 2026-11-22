@@ -8,6 +8,8 @@
 ;;                 (photos/jpegscale.scm); a HEIC's thumbnail item; a raw
 ;;                 file's smallest JPEG preview (photos/raw.scm); or else
 ;;                 the file
+;;                 (JPEG XL: libjxl's decode of its first 1/8th,
+;;                 photos/jxl.scm)
 ;;   /i/<file>     the file itself (a raw file: its biggest preview)
 ;;   /x/<file>     what we know about the file, as JSON
 ;;
@@ -24,6 +26,7 @@
 (require "photos/heif.scm")
 (require "photos/jpegscale.scm")
 (require "photos/raw.scm")
+(require "photos/jxl.scm")
 (require "photos/page.scm")
 (require "lib/codecs/hex.scm")
 
@@ -31,10 +34,11 @@
 ;; paths
 
 (define (jpeg-extension? ext) (member? ext '("jpg" "jpeg" "jpe") string=?))
+(define (jxl-extension? ext) (string=? ext "jxl"))
 (define (heif-extension? ext) (member? ext '("heic" "heif") string=?))
 
 (define image-extensions
-  (append '("jpg" "jpeg" "jpe" "heic" "heif" "png" "gif" "webp" "avif")
+  (append '("jpg" "jpeg" "jpe" "jxl" "heic" "heif" "png" "gif" "webp" "avif")
           raw-extensions))
 
 (define (image-name? name)
@@ -91,7 +95,22 @@
            (match (raw-thumbnail path info) with
              (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
              (maybe:no) -> (maybe:no)))
+          ((jxl-extension? ext)
+           (match (jxl-thumbnail path info) with
+             (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
+             (maybe:no) -> (maybe:no)))
           (else (maybe:no)))))
+
+;; a JPEG XL image's thumbnail, made by libjxl (and kept, with -cache).
+;;  if its orientation is stale, it's ignored.
+(define (jxl-thumbnail path info)
+  (cached-thumbnail
+   path info
+   (lambda ()
+     (let ((stale (match (jxl/read-exif path) with
+                    (maybe:yes exif) -> exif.stale
+                    (maybe:no) -> #f)))
+       (jxl/thumbnail path 320 stale)))))
 
 ;; a raw file's smallest preview, if it's small; if not (a NEF's only
 ;;  preview is full-size), that scaled down.  only previews the shape of
@@ -207,6 +226,15 @@
                   #t (maybe:yes (:tuple offset bytes)) -> (send-patched-file request path info offset bytes)
                   _ _ -> (send-file request path info))
              (maybe:no) -> (send-file request path info)))
+          ;; (browsers show JPEG XL themselves, but a stale orientation is
+          ;;  in its codestream too.)
+          ((jxl-extension? ext)
+           (match (jxl/read-exif path) with
+             (maybe:yes exif)
+             -> (match exif.stale exif.orientation-fix with
+                  #t (maybe:yes (:tuple offset bytes)) -> (send-patched-file request path info offset bytes)
+                  _ _ -> (send-file request path info))
+             (maybe:no) -> (send-file request path info)))
           ((raw-extension? ext)
            (send-raw-preview request path info))
           (else (send-file request path info)))))
@@ -274,7 +302,7 @@
         (request.send-headers "304" (list (:tuple "etag" etag) cache-control) #f)
         (begin
           (request.send-headers "200"
-                                (list (:tuple "content-type" "image/jpeg")
+                                (list (:tuple "content-type" (get-mime-type path))
                                       (:tuple "content-length" (int->string info.size))
                                       (:tuple "etag" etag)
                                       cache-control)
@@ -360,6 +388,7 @@
         (mexif (cond ((jpeg-extension? ext) (jpeg/read-exif path))
                      ((heif-extension? ext) (heif/read-exif path))
                      ((raw-extension? ext) (raw-exif path))
+                     ((jxl-extension? ext) (jxl/read-exif path))
                      (else (maybe:no))))
         (exif (match mexif with (maybe:yes e) -> e (maybe:no) -> (exif/empty)))
         (has-thumb (match exif.thumb with (maybe:yes _) -> #t (maybe:no) -> #f)))

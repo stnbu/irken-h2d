@@ -16,3 +16,4 @@
 /ffi/*_ffi.scm
 !/photos/jpegthumb.c
 /source/source
+!/photos/jxlthumb.c
