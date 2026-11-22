@@ -23,7 +23,6 @@
 (define login-enroll-seconds 3600)
 (define login-max-challenges 1000)
 (define login-max-sessions 1000)
-(define login-cookie "h2d-session")
 
 (define (login-now-seconds)
   (let ((ts (gettime/monotonic)))
@@ -171,7 +170,7 @@
     r))
 
 (define (login-session-user self request)
-  (match (login-request-cookie request login-cookie) with
+  (match (login-request-cookie request (login-cookie request)) with
     (maybe:yes token)
     -> (match (tree/member self.sessions string-compare token) with
          (maybe:yes s) -> (if (>= s.expires (login-now-seconds)) (maybe:yes s.name) (maybe:no))
@@ -190,6 +189,14 @@
   (match (lookup-header ":authority" request.headers) with
     (maybe:yes a) -> a
     (maybe:no) -> "localhost"))
+
+;; the session cookie's name.  browsers share cookies between a host's
+;;  ports, so with servers on several ports (the file server on 443, the
+;;  photo browser on 8444...) each needs its own: h2d-session-8444.
+(define (login-cookie request)
+  (match (string-split (login-request-authority request) #\:) with
+    (_ port) -> (format "h2d-session-" port)
+    _        -> "h2d-session-443"))
 
 (define (login-request-host request)
   (car (string-split (login-request-authority request) #\:)))
@@ -266,9 +273,9 @@
 (define (login-send-page request status title body)
   (login-send request status "text/html; charset=utf-8" (list:nil) (login-page title body)))
 
-(define (login-session-cookie token max-age)
+(define (login-session-cookie request token max-age)
   (:tuple "set-cookie"
-          (format login-cookie "=" token "; Path=/; Max-Age=" (int max-age) "; Secure; HttpOnly; SameSite=Lax")))
+          (format (login-cookie request) "=" token "; Path=/; Max-Age=" (int max-age) "; Secure; HttpOnly; SameSite=Lax")))
 
 ;; the request's JSON body (an object), or raise Login/BadRequest.
 (define (login-json-body request)
@@ -321,7 +328,7 @@
                       (set! cred.count count)
                       (logf "login: " cred.name " (passkey) from " (login-addr-of request))
                       (login-send request "200" "application/json"
-                                  (list (login-session-cookie (login-new-session! self cred.name) login-session-seconds))
+                                  (list (login-session-cookie request (login-new-session! self cred.name) login-session-seconds))
                                   "{\"ok\":true}")))))
           except
           (:WebAuthn/Failed why) -> (refuse why)))))
@@ -334,7 +341,7 @@
          (when (eq? (login-session-user self request) (maybe:no))
            (logf "login: " name " (password) from " (login-addr-of request)))
          (request.send-headers "302" (list (:tuple "location" (login-next query))
-                                           (login-session-cookie (login-new-session! self name) login-session-seconds)
+                                           (login-session-cookie request (login-new-session! self name) login-session-seconds)
                                            login-no-store)
                                #f))
     (maybe:no) (maybe:yes _)
@@ -343,11 +350,11 @@
     -> (login-send-text request "404" "no password logins here")))
 
 (define (handle-logout self request)
-  (when-maybe token (login-request-cookie request login-cookie)
+  (when-maybe token (login-request-cookie request (login-cookie request))
     (tree/delete!? self.sessions string-compare token)
     #u)
   (login-send request "200" "text/html; charset=utf-8"
-              (list (login-session-cookie "" 0))
+              (list (login-session-cookie request "" 0))
               (login-page "logged out" "<p>You're logged out. <a href=\"/login/\">Log in again</a>.</p>")))
 
 ;; --------------------------------------------------------------------------------
