@@ -210,8 +210,8 @@
        ;;(debugf "nano " (int (request.get-elapsed-time)) " " (string relative) "\n")
        )
      except
-     (:OSError _)
-     -> (send-404 request)
+     (:OSError n)
+     -> (send-os-error request n)
      ))
 
   (define (log request path)

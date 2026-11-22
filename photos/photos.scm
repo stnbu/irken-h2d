@@ -69,13 +69,18 @@
                               (list (:tuple "cache-control" "no-cache"))
                               (photos/page title data))))))))
 
-;; call (fun path stat) for the image file that <parts> names.
+;; call (fun path stat) for the image file that <parts> names.  (stat
+;;  raises an OSError if it isn't there, or can't be reached: see
+;;  send-os-error.)
 (define (with-image request root parts fun)
   (match (clean-path parts) with
     (maybe:yes rel)
     -> (let ((path (root-path root rel)))
-         (if (and (not (string=? rel "")) (image-name? rel) (isfile? path))
-             (fun path (stat path))
+         (if (and (not (string=? rel "")) (image-name? rel))
+             (let ((info (stat path)))
+               (if (zero? (logand info.mode S_IFREG))
+                   (send-404 request)
+                   (fun path info)))
              (send-404 request)))
     (maybe:no) -> (send-404 request)))
 

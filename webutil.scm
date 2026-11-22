@@ -196,13 +196,13 @@
                               "\n"))
       (file/flush log))))
 
-;; a handler's (maybe fun) for a request: <fun>, with a missing file
-;;  (or anything else the OS says no to) as a 404, and logged.
+;; a handler's (maybe fun) for a request: <fun>, with what the OS says
+;;  no to as a 404 or 403 (send-os-error), and logged.
 (define (handle-with fun)
   (maybe:yes
    (lambda (request)
      (try
       (fun request)
       except
-      (:OSError _) -> (send-404 request))
+      (:OSError n) -> (send-os-error request n))
      (log-request request))))

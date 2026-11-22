@@ -32,6 +32,19 @@
 (define (send-404 request)
   (send-status request "404"))
 
+;; an OSError (errno <n>) while serving a file: a missing one is a 404,
+;;  but one the server isn't allowed to read is a 403, and logged (it
+;;  runs as -user: is the file, or a directory above it, readable by
+;;  that user?).  a 404 there would say the file isn't there at all.
+(define (send-os-error request n)
+  (let ((path (match (lookup-header ":path" request.headers) with (maybe:yes p) -> p (maybe:no) -> "?")))
+    (cond ((or (= n EACCES) (= n EPERM))
+           (logf "403 for " path ": " (strerror n))
+           (send-status request "403"))
+          (else
+           (debugf "404 for " path ": " (strerror n) "\n")
+           (send-404 request)))))
+
 (define (note-event stat event)
   (push! stat.events event)
   (match event with
