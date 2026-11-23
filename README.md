@@ -115,8 +115,8 @@ item), so there's nothing to index and nothing to wait for; a viewer
 shows the full images, with a slideshow.
 
 It needs libjpeg (libjpeg-turbo: `pkg install libjpeg-turbo`), for
-JPEGs with no EXIF thumbnail, and libjxl (`pkg install libjxl`), for
-JPEG XL thumbnails.  Generate their interfaces once (and again after
+JPEGs with no EXIF thumbnail, and libjxl (`pkg install libjxl`, 0.12 or
+later), for JPEG XL thumbnails.  Generate their interfaces once (and again after
 changing photos/jpegthumb.h or photos/jxlthumb.h), from the top of this
 tree:
 
@@ -145,11 +145,12 @@ never sent.  (Not yet: CR3, which is ISOBMFF like HEIC; ORF, RW2.)
 
 JPEG XL (.jxl) images go to the viewer as they are: browsers decode
 them now (Chrome 155, Firefox 157, Safari), HDR included.  Their
-thumbnails are made by libjxl (photos/jxlthumb.c), which can stop once
-it has the 1/8-resolution DC that lossy images (and recompressed JPEGs)
-carry first, so only the start of the file is read; it applies the
-orientation, and tone maps HDR down to SDR.  (It renders the DC at full
-size, though, a single step that takes about a second for a
+thumbnails are made by libjxl (photos/jxlthumb.c), and are JPEG XL
+images too, in the original's color space with its intensity target:
+an HDR image has an HDR thumbnail.  libjxl can stop once it has the
+1/8-resolution DC that lossy images (and recompressed JPEGs) carry
+first, so only the start of the file is read.  (It renders the DC at
+full size, though, a single step that takes about a second for a
 70-megapixel image.)  The date, camera and location come from the Exif
 box, which libjxl decompresses (cjxl compresses it).  A JPEG whose
 orientation tag was stale when it was recompressed has the stale

@@ -2,7 +2,8 @@
 
 ;; JPEG XL.  browsers show these themselves now (Chrome 155, Firefox
 ;;  157, Safari), HDR and all, so the viewer gets the file as it is.  the
-;;  thumbnails are made by libjxl (photos/jxlthumb.c).
+;;  thumbnails are made by libjxl (photos/jxlthumb.c), as JPEG XL images
+;;  in the same color space: HDR, for an HDR image.
 ;;
 ;; a JPEG XL file is a bare codestream (FF 0A ...), or a container of
 ;;  ISOBMFF-style boxes ("JXL ", ftyp, jxlc or jxlp: the codestream, in
@@ -127,7 +128,7 @@
    (:Exif/Bad _) -> (maybe:no)
    (:OSError _) -> (maybe:no)))
 
-;; a JPEG thumbnail, a chunk at a time (see photos/jpegscale.scm).
+;; a JPEG XL thumbnail, a chunk at a time (see photos/jpegscale.scm).
 ;;  <keep-orientation>: ignore the codestream's (it's stale).
 (define (jxl/thumbnail path target keep-orientation)
   (let ((h (jxlthumb/jx_open (cstring path) target (if keep-orientation 1 0))))

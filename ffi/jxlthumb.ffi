@@ -1,7 +1,7 @@
 ;; -*- Mode: Irken -*-
 
-;; photos/jxlthumb.c: thumbnails of JPEG XL images, with libjxl (and
-;;  libjpeg, for the JPEG).  jxlthumb.c is compiled into the program.
+;; photos/jxlthumb.c: thumbnails of JPEG XL images, with libjxl.
+;;  jxlthumb.c is compiled into the program.
 ;;  generate the interface (ffi/jxlthumb_ffi.scm) from the top of the
 ;;  tree:
 ;;
@@ -10,8 +10,8 @@
 (jxlthumb
  (includes "photos/jxlthumb.h")
  (cflags (%platform Darwin "-I/opt/homebrew/include -I." else "-I/usr/local/include -I."))
- (lflags (%platform Darwin "-L/opt/homebrew/lib photos/jxlthumb.c -ljxl -ljxl_cms -ljpeg"
-                    else "-L/usr/local/lib photos/jxlthumb.c -ljxl -ljxl_cms -ljpeg"))
+ (lflags (%platform Darwin "-L/opt/homebrew/lib photos/jxlthumb.c -ljxl"
+                    else "-L/usr/local/lib photos/jxlthumb.c -ljxl"))
  (constants)
  (structs)
  (sigs jx_open jx_step jx_size jx_copy jx_error jx_close jx_exif)

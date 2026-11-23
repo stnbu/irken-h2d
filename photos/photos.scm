@@ -102,15 +102,16 @@
              (maybe:no) -> (maybe:no)))
           ((jxl-extension? ext)
            (match (jxl-thumbnail path info) with
-             (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
+             (maybe:yes data) -> (maybe:yes (:tuple "image/jxl" data))
              (maybe:no) -> (maybe:no)))
           (else (maybe:no)))))
 
-;; a JPEG XL image's thumbnail, made by libjxl (and kept, with -cache).
-;;  if its orientation is stale, it's ignored.
+;; a JPEG XL image's thumbnail, made by libjxl (and kept, with -cache):
+;;  a JPEG XL image too, so an HDR image's is HDR.  if its orientation is
+;;  stale, it's ignored.
 (define (jxl-thumbnail path info)
   (cached-thumbnail
-   path info
+   path info "-x.jxl"
    (lambda ()
      (let ((stale (match (jxl/read-exif path) with
                     (maybe:yes exif) -> exif.stale
@@ -138,7 +139,7 @@
        -> (if (<= (max small.width small.height) 640)
               (maybe:yes (raw/read-jpeg path small r.orientation))
               (cached-thumbnail
-               path info
+               path info "-s.jpg"
                (lambda ()
                  (match (jpeg/scaled-range path small.offset small.length 320) with
                    (maybe:yes data)
@@ -322,7 +323,7 @@
 ;; a JPEG with no EXIF thumbnail, scaled down (and kept, with -cache).
 (define (scaled-thumbnail path info)
   (cached-thumbnail
-   path info
+   path info "-s.jpg"
    (lambda ()
      (match (jpeg/scaled path 320) with
        (maybe:yes data)
@@ -336,10 +337,11 @@
        (maybe:no) -> (maybe:no)))))
 
 ;; (make) makes a thumbnail: with -cache, it's kept.
-(define (cached-thumbnail path info make)
+;;  <suffix> names the kind: "-s.jpg" (JPEG), "-x.jxl" (JPEG XL).
+(define (cached-thumbnail path info suffix make)
   (if (not (caching?))
       (make)
-      (let ((cached (format (cache-name path info "-s") ".jpg")))
+      (let ((cached (cache-name path info suffix)))
         (if (isfile? cached)
             (let ((cinfo (stat cached)))
               (maybe:yes (read-at cached cinfo.size 0)))
@@ -354,9 +356,11 @@
 
 ;; (the "t" keeps a browser from holding on to what it got from /t/
 ;;  before there were scaled thumbnails: the whole file, with the file's
-;;  etag.)
+;;  etag; "tx", the JPEG thumbnails of JPEG XL images there were before
+;;  they were JPEG XL.)
 (define (send-native-thumbnail request path info)
-  (let ((etag (format "W/\"" (int info.mtime) "." (int info.size) ".t\"")))
+  (let ((etag (format "W/\"" (int info.mtime) "." (int info.size)
+                      (if (jxl-extension? (extension path)) ".tx" ".t") "\"")))
     (if (etag-matches? request etag)
         (request.send-headers "304" (list (:tuple "etag" etag) cache-control) #f)
         (match (thumbnail path info) with

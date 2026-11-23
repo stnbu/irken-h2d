@@ -1,7 +1,9 @@
 // -*- Mode: C -*-
 
-// thumbnails of JPEG XL images: libjxl decodes them, and libjpeg makes a
-//  JPEG of the result (see jpegthumb.c for the way these shims work).
+// thumbnails of JPEG XL images, as JPEG XL images: libjxl decodes them,
+//  and encodes the thumbnail (see jpegthumb.c for the way these shims
+//  work).  the thumbnail keeps the image's own color space, transfer
+//  function and intensity target, so an HDR image has an HDR thumbnail.
 //
 // a lossy JPEG XL image (VarDCT, including JPEGs recompressed with
 //  cjxl) has its DC first: the image at 1/8 resolution.  libjxl says
@@ -13,8 +15,10 @@
 //
 // libjxl applies the image's orientation (unless asked not to: a JPEG
 //  whose orientation tag was stale when it was recompressed has it in
-//  the codestream too), converts to sRGB, and tone maps HDR down to SDR
-//  (JxlDecoderSetDesiredIntensityTarget).
+//  the codestream too).  the pixels come as floats in the image's "data"
+//  color space (JXL_COLOR_PROFILE_TARGET_DATA): no conversion, no tone
+//  mapping.  the thumbnail is encoded in that space, lossy (distance
+//  1.5), at effort 4: a few milliseconds.
 //
 // like jpegthumb.c, the input is given a chunk per jx_step, so the
 //  server can let other threads run in between: when libjxl wants more
@@ -24,7 +28,7 @@
 //   h = jx_open (path, target, keep_orientation)
 //                                 never NULL unless out of memory
 //   jx_step (h)                   1: more to do, 0: done, -1: failed (jx_error)
-//   jx_size (h), jx_copy (h, dst) the JPEG, once jx_step returns 0
+//   jx_size (h), jx_copy (h, dst) the JPEG XL thumbnail, once jx_step returns 0
 //   jx_close (h)
 //   jx_exif (path, dst, cap)      the Exif box (decompressed, if it's in a
 //                                 brob box), up to <cap> bytes of it into
@@ -34,11 +38,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <setjmp.h>
-#include <jpeglib.h>
 #include <jxl/decode.h>
 #include <jxl/encode.h>
-#include <jxl/cms.h>
 
 #include "jxlthumb.h"
 
@@ -57,11 +58,17 @@ typedef struct {
   size_t factor;          // thumbnail pixel = factor x factor image pixels
   size_t tw, th;
   int channels;           // 1 (grey) or 3
-  uint32_t *sum;          // per thumbnail pixel and channel
+  double *sum;            // per thumbnail pixel and channel
   uint32_t *count;        // per thumbnail pixel
   int have_pixels;
-  unsigned char *out;     // the JPEG
-  unsigned long out_size;
+  JxlBasicInfo info;
+  // the pixels' color space: an encoding, or else an ICC profile
+  int have_encoding;
+  JxlColorEncoding encoding;
+  uint8_t *icc;
+  size_t icc_size;
+  uint8_t *out;           // the thumbnail
+  size_t out_size;
   int state;              // 1 working, 0 done, -1 failed
   char error[200];
 } jx;
@@ -80,7 +87,7 @@ static void
 jx_pixels (void *opaque, size_t x, size_t y, size_t n, const void *pixels)
 {
   jx *h = (jx *) opaque;
-  const uint8_t *p = (const uint8_t *) pixels;
+  const float *p = (const float *) pixels;
   if (y >= h->height) {
     return;
   }
@@ -95,69 +102,81 @@ jx_pixels (void *opaque, size_t x, size_t y, size_t n, const void *pixels)
   h->have_pixels = 1;
 }
 
-// libjpeg's errors, during compression.
-typedef struct {
-  struct jpeg_error_mgr pub;
-  jmp_buf jump;
-} jx_jpeg_error;
-
-static void
-jx_jpeg_error_exit (j_common_ptr cinfo)
-{
-  longjmp (((jx_jpeg_error *) cinfo->err)->jump, 1);
-}
-
-static void
-jx_jpeg_message (j_common_ptr cinfo)
-{
-}
-
-// the averaged pixels, as a JPEG.
+// the averaged pixels, as a JPEG XL image in the same color space.
 static int
-jx_compress (jx *h)
+jx_encode (jx *h)
 {
-  struct jpeg_compress_struct c;
-  jx_jpeg_error err;
-  size_t rowlen = h->tw * h->channels;
-  unsigned char *row = malloc (rowlen);
-  if (!row) {
-    return jx_fail (h, "out of memory");
+  size_t n = h->tw * h->th;
+  float *pixels = malloc (n * h->channels * sizeof (float));
+  JxlEncoder *enc = JxlEncoderCreate (NULL);
+  int ok = 0;
+  if (!pixels || !enc) {
+    goto done;
   }
-  c.err = jpeg_std_error (&err.pub);
-  err.pub.error_exit = jx_jpeg_error_exit;
-  err.pub.output_message = jx_jpeg_message;
-  if (setjmp (err.jump)) {
-    jpeg_destroy_compress (&c);
-    free (row);
-    if (h->out) {
-      free (h->out);
-      h->out = NULL;
+  for (size_t t = 0; t < n; t++) {
+    uint32_t c = h->count[t] ? h->count[t] : 1;
+    for (int ch = 0; ch < h->channels; ch++) {
+      pixels[t * h->channels + ch] = (float) (h->sum[t * h->channels + ch] / c);
     }
-    return jx_fail (h, "JPEG compression failed");
   }
-  jpeg_create_compress (&c);
-  jpeg_mem_dest (&c, &h->out, &h->out_size);
-  c.image_width = h->tw;
-  c.image_height = h->th;
-  c.input_components = h->channels;
-  c.in_color_space = (h->channels == 1) ? JCS_GRAYSCALE : JCS_RGB;
-  jpeg_set_defaults (&c);
-  jpeg_set_quality (&c, 80, TRUE);
-  jpeg_start_compress (&c, TRUE);
-  for (size_t ty = 0; ty < h->th; ty++) {
-    for (size_t tx = 0; tx < h->tw; tx++) {
-      size_t t = ty * h->tw + tx;
-      uint32_t n = h->count[t] ? h->count[t] : 1;
-      for (int ch = 0; ch < h->channels; ch++) {
-        row[tx * h->channels + ch] = (unsigned char) ((h->sum[t * h->channels + ch] + n / 2) / n);
-      }
+  JxlBasicInfo bi;
+  JxlEncoderInitBasicInfo (&bi);
+  bi.xsize = h->tw;
+  bi.ysize = h->th;
+  bi.bits_per_sample = h->info.bits_per_sample > 8 ? 16 : 8;
+  bi.num_color_channels = h->channels;
+  bi.uses_original_profile = JXL_FALSE;
+  bi.intensity_target = h->info.intensity_target;
+  bi.min_nits = h->info.min_nits;
+  bi.relative_to_max_display = h->info.relative_to_max_display;
+  bi.linear_below = h->info.linear_below;
+  if (JxlEncoderSetBasicInfo (enc, &bi) != JXL_ENC_SUCCESS) {
+    goto done;
+  }
+  if (h->have_encoding
+      ? JxlEncoderSetColorEncoding (enc, &h->encoding) != JXL_ENC_SUCCESS
+      : JxlEncoderSetICCProfile (enc, h->icc, h->icc_size) != JXL_ENC_SUCCESS) {
+    goto done;
+  }
+  JxlEncoderFrameSettings *fs = JxlEncoderFrameSettingsCreate (enc, NULL);
+  JxlEncoderSetFrameDistance (fs, 1.5f);
+  JxlEncoderFrameSettingsSetOption (fs, JXL_ENC_FRAME_SETTING_EFFORT, 4);
+  JxlPixelFormat format = { (uint32_t) h->channels, JXL_TYPE_FLOAT, JXL_NATIVE_ENDIAN, 0 };
+  if (JxlEncoderAddImageFrame (fs, &format, pixels, n * h->channels * sizeof (float)) != JXL_ENC_SUCCESS) {
+    goto done;
+  }
+  JxlEncoderCloseInput (enc);
+  size_t cap = 65536;
+  uint8_t *out = malloc (cap);
+  uint8_t *next = out;
+  size_t avail = cap;
+  JxlEncoderStatus st = JXL_ENC_ERROR;
+  while (out && (st = JxlEncoderProcessOutput (enc, &next, &avail)) == JXL_ENC_NEED_MORE_OUTPUT) {
+    size_t used = next - out;
+    uint8_t *bigger = realloc (out, cap * 2);
+    if (!bigger) {
+      free (out);
+      out = NULL;
+      break;
     }
-    JSAMPROW rows[1] = { row };
-    jpeg_write_scanlines (&c, rows, 1);
+    out = bigger;
+    cap *= 2;
+    next = out + used;
+    avail = cap - used;
   }
-  jpeg_finish_compress (&c);
-  jpeg_destroy_compress (&c);
-  free (row);
+  if (out && st == JXL_ENC_SUCCESS) {
+    h->out = out;
+    h->out_size = next - out;
+    ok = 1;
+  } else {
+    free (out);
+  }
+ done:
+  if (enc) JxlEncoderDestroy (enc);
+  free (pixels);
+  if (!ok) {
+    return jx_fail (h, "JPEG XL encoding failed");
+  }
   h->state = 0;
   return 0;
 }
@@ -179,6 +198,8 @@ jx_release (jx *h)
   h->sum = NULL;
   free (h->count);
   h->count = NULL;
+  free (h->icc);
+  h->icc = NULL;
 }
 
 void *
@@ -207,9 +228,6 @@ jx_open (char *path, int target, int keep_orientation)
   if (keep_orientation) {
     JxlDecoderSetKeepOrientation (h->dec, JXL_TRUE);
   }
-  JxlDecoderSetCms (h->dec, *JxlGetDefaultCms ());
-  // HDR: tone map to SDR.
-  JxlDecoderSetDesiredIntensityTarget (h->dec, 255);
   return h;
 }
 
@@ -255,7 +273,7 @@ jx_setup (jx *h, JxlBasicInfo *info)
   h->tw = (h->width + h->factor - 1) / h->factor;
   h->th = (h->height + h->factor - 1) / h->factor;
   h->channels = (info->num_color_channels == 1) ? 1 : 3;
-  h->sum = calloc (h->tw * h->th * h->channels, sizeof (uint32_t));
+  h->sum = calloc (h->tw * h->th * h->channels, sizeof (double));
   h->count = calloc (h->tw * h->th, sizeof (uint32_t));
   if (!h->sum || !h->count) {
     return jx_fail (h, "out of memory");
@@ -284,20 +302,26 @@ jx_step (void *vh)
       if (h->keep_orientation) {
         info.orientation = JXL_ORIENT_IDENTITY;
       }
+      h->info = info;
       if (jx_setup (h, &info) < 0) {
         return -1;
       }
       break;
     }
-    case JXL_DEC_COLOR_ENCODING: {
-      JxlColorEncoding srgb;
-      JxlColorEncodingSetToSRGB (&srgb, h->channels == 1);
-      // (if it can't, it'll be in the image's own colors.)
-      JxlDecoderSetPreferredColorProfile (h->dec, &srgb);
+    case JXL_DEC_COLOR_ENCODING:
+      // the color space the pixels will come in: the thumbnail's.
+      if (JxlDecoderGetColorAsEncodedProfile (h->dec, JXL_COLOR_PROFILE_TARGET_DATA, &h->encoding) == JXL_DEC_SUCCESS) {
+        h->have_encoding = 1;
+      } else if (JxlDecoderGetICCProfileSize (h->dec, JXL_COLOR_PROFILE_TARGET_DATA, &h->icc_size) == JXL_DEC_SUCCESS
+                 && (h->icc = malloc (h->icc_size))
+                 && JxlDecoderGetColorAsICCProfile (h->dec, JXL_COLOR_PROFILE_TARGET_DATA, h->icc, h->icc_size) == JXL_DEC_SUCCESS) {
+        h->have_encoding = 0;
+      } else {
+        return jx_fail (h, "no color profile");
+      }
       break;
-    }
     case JXL_DEC_NEED_IMAGE_OUT_BUFFER: {
-      JxlPixelFormat format = { (uint32_t) h->channels, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0 };
+      JxlPixelFormat format = { (uint32_t) h->channels, JXL_TYPE_FLOAT, JXL_NATIVE_ENDIAN, 0 };
       if (JxlDecoderSetImageOutCallback (h->dec, &format, jx_pixels, h) != JXL_DEC_SUCCESS) {
         return jx_fail (h, "JxlDecoderSetImageOutCallback failed");
       }
@@ -306,18 +330,18 @@ jx_step (void *vh)
     case JXL_DEC_FRAME_PROGRESSION:
       // the DC: the image at 1/8 resolution.  that's enough.
       if (JxlDecoderFlushImage (h->dec) == JXL_DEC_SUCCESS && h->have_pixels) {
-        return jx_compress (h);
+        return jx_encode (h);
       }
       break;
     case JXL_DEC_FULL_IMAGE:
-      return jx_compress (h);
+      return jx_encode (h);
     case JXL_DEC_FRAME:
       break;
     case JXL_DEC_NEED_MORE_INPUT:
       if (h->eof) {
         // a truncated file: whatever there is.
         if (JxlDecoderFlushImage (h->dec) == JXL_DEC_SUCCESS && h->have_pixels) {
-          return jx_compress (h);
+          return jx_encode (h);
         }
         return jx_fail (h, "the file ends too soon");
       }
