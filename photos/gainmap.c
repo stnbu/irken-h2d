@@ -36,8 +36,10 @@
 #include <setjmp.h>
 #include <jpeglib.h>
 #include <jxl/encode.h>
+#include <jxl/thread_parallel_runner.h>
 
 #include "gainmap.h"
+#include "gm_encode.h"
 
 // --------------------------------------------------------------------------------
 // hdrgm: values from XMP, as attributes (hdrgm:GainMapMax="1.07") or, one
@@ -99,7 +101,7 @@ typedef struct {
 
 // is the ICC profile's red primary Display P3's (rather than sRGB's)?
 //  (rXYZ, D50-adapted: X is 0.436 for sRGB, 0.515 for P3.)
-static int
+int
 gm_icc_is_p3 (const uint8_t *icc, unsigned int len)
 {
   if (len < 132) {
@@ -188,8 +190,8 @@ srgb_to_linear (double v)
 }
 
 // SMPTE ST 2084: nits (0..10000) to the PQ signal (0..1).
-static double
-pq (double nits)
+double
+gm_pq (double nits)
 {
   const double m1 = 0.1593017578125, m2 = 78.84375;
   const double c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
@@ -232,7 +234,93 @@ gm_read_range (FILE *f, long offset, long length)
   return buf;
 }
 
-#define SDR_WHITE_NITS 203.0
+
+// --------------------------------------------------------------------------------
+// encoding linear-light HDR (<pixels>: w*h RGB floats, the PQ signal) as
+//  JPEG XL, with PQ, in sRGB's or Display P3's primaries.  <peak>: the
+//  brightest pixel, in nits.  returns the size of the image (malloc'd,
+//  at *dst), or -1.
+
+long
+gm_encode (float *pixels, int w, int h, int p3, double peak, int orientation, uint8_t **dst)
+{
+  long result = -1;
+  JxlEncoder *enc = NULL;
+  uint8_t *out = NULL;
+  void *runner = NULL;
+  size_t n = (size_t) w * h;
+  *dst = NULL;
+  if (!(enc = JxlEncoderCreate (NULL))) {
+    goto done;
+  }
+  // a big image (a full one, not a thumbnail) is encoded by several
+  //  threads: it's a second or more for one.  (they're done with by the
+  //  time this returns.)
+  if (n > 1000000) {
+    runner = JxlThreadParallelRunnerCreate (NULL, JxlThreadParallelRunnerDefaultNumWorkerThreads ());
+    if (runner && JxlEncoderSetParallelRunner (enc, JxlThreadParallelRunner, runner) != JXL_ENC_SUCCESS) {
+      goto done;
+    }
+  }
+  JxlBasicInfo bi;
+  JxlEncoderInitBasicInfo (&bi);
+  bi.xsize = w;
+  bi.ysize = h;
+  bi.bits_per_sample = 16;
+  bi.num_color_channels = 3;
+  bi.uses_original_profile = JXL_FALSE;
+  bi.intensity_target = peak > SDR_WHITE_NITS ? (float) peak : (float) SDR_WHITE_NITS;
+  bi.orientation = (orientation >= 1 && orientation <= 8) ? (JxlOrientation) orientation : JXL_ORIENT_IDENTITY;
+  JxlColorEncoding ce;
+  memset (&ce, 0, sizeof ce);
+  ce.color_space = JXL_COLOR_SPACE_RGB;
+  ce.white_point = JXL_WHITE_POINT_D65;
+  ce.primaries = p3 ? JXL_PRIMARIES_P3 : JXL_PRIMARIES_SRGB;
+  ce.transfer_function = JXL_TRANSFER_FUNCTION_PQ;
+  ce.rendering_intent = JXL_RENDERING_INTENT_RELATIVE;
+  if (JxlEncoderSetBasicInfo (enc, &bi) != JXL_ENC_SUCCESS
+      || JxlEncoderSetColorEncoding (enc, &ce) != JXL_ENC_SUCCESS) {
+    goto done;
+  }
+  JxlEncoderFrameSettings *fs = JxlEncoderFrameSettingsCreate (enc, NULL);
+  JxlEncoderSetFrameDistance (fs, 1.5f);
+  JxlEncoderFrameSettingsSetOption (fs, JXL_ENC_FRAME_SETTING_EFFORT, 4);
+  JxlPixelFormat format = { 3, JXL_TYPE_FLOAT, JXL_NATIVE_ENDIAN, 0 };
+  if (JxlEncoderAddImageFrame (fs, &format, pixels, n * 3 * sizeof (float)) != JXL_ENC_SUCCESS) {
+    goto done;
+  }
+  JxlEncoderCloseInput (enc);
+  size_t ocap = 65536;
+  if (!(out = malloc (ocap))) {
+    goto done;
+  }
+  uint8_t *next = out;
+  size_t avail = ocap;
+  JxlEncoderStatus st;
+  while ((st = JxlEncoderProcessOutput (enc, &next, &avail)) == JXL_ENC_NEED_MORE_OUTPUT) {
+    size_t used = next - out;
+    uint8_t *bigger = realloc (out, ocap * 2);
+    if (!bigger) {
+      goto done;
+    }
+    out = bigger;
+    ocap *= 2;
+    next = out + used;
+    avail = ocap - used;
+  }
+  if (st == JXL_ENC_SUCCESS) {
+    result = next - out;
+    *dst = out;
+    out = NULL;
+  }
+ done:
+  if (enc) JxlEncoderDestroy (enc);
+  if (runner) JxlThreadParallelRunnerDestroy (runner);
+  free (out);
+  return result;
+}
+
+
 
 long
 gm_thumbnail (char *path, long gm_offset, long gm_length, char *xmp,
@@ -243,8 +331,6 @@ gm_thumbnail (char *path, long gm_offset, long gm_length, char *xmp,
   uint8_t *sdr_data = NULL, *gm_data = NULL;
   gm_image sdr = { 0 }, gain = { 0 };
   float *pixels = NULL;
-  JxlEncoder *enc = NULL;
-  uint8_t *out = NULL;
   double mn[3] = { 0, 0, 0 }, mx[3], gamma[3] = { 1, 1, 1 };
   double osdr[3] = { 1 / 64.0, 1 / 64.0, 1 / 64.0 }, ohdr[3] = { 1 / 64.0, 1 / 64.0, 1 / 64.0 };
 
@@ -293,73 +379,26 @@ gm_thumbnail (char *path, long gm_offset, long gm_length, char *xmp,
         if (nits > peak) {
           peak = nits;
         }
-        pixels[i * 3 + c] = (float) pq (nits);
+        pixels[i * 3 + c] = (float) gm_pq (nits);
       }
     }
   }
 
-  // encode: PQ, in the image's primaries.
-  if (!(enc = JxlEncoderCreate (NULL))) {
-    goto done;
-  }
-  JxlBasicInfo bi;
-  JxlEncoderInitBasicInfo (&bi);
-  bi.xsize = sdr.width;
-  bi.ysize = sdr.height;
-  bi.bits_per_sample = 16;
-  bi.num_color_channels = 3;
-  bi.uses_original_profile = JXL_FALSE;
-  bi.intensity_target = peak > SDR_WHITE_NITS ? (float) peak : (float) SDR_WHITE_NITS;
-  bi.orientation = (orientation >= 1 && orientation <= 8) ? (JxlOrientation) orientation : JXL_ORIENT_IDENTITY;
-  JxlColorEncoding ce;
-  memset (&ce, 0, sizeof ce);
-  ce.color_space = JXL_COLOR_SPACE_RGB;
-  ce.white_point = JXL_WHITE_POINT_D65;
-  ce.primaries = sdr.p3 ? JXL_PRIMARIES_P3 : JXL_PRIMARIES_SRGB;
-  ce.transfer_function = JXL_TRANSFER_FUNCTION_PQ;
-  ce.rendering_intent = JXL_RENDERING_INTENT_RELATIVE;
-  if (JxlEncoderSetBasicInfo (enc, &bi) != JXL_ENC_SUCCESS
-      || JxlEncoderSetColorEncoding (enc, &ce) != JXL_ENC_SUCCESS) {
-    goto done;
-  }
-  JxlEncoderFrameSettings *fs = JxlEncoderFrameSettingsCreate (enc, NULL);
-  JxlEncoderSetFrameDistance (fs, 1.5f);
-  JxlEncoderFrameSettingsSetOption (fs, JXL_ENC_FRAME_SETTING_EFFORT, 4);
-  JxlPixelFormat format = { 3, JXL_TYPE_FLOAT, JXL_NATIVE_ENDIAN, 0 };
-  if (JxlEncoderAddImageFrame (fs, &format, pixels, n * 3 * sizeof (float)) != JXL_ENC_SUCCESS) {
-    goto done;
-  }
-  JxlEncoderCloseInput (enc);
-  size_t ocap = 65536;
-  if (!(out = malloc (ocap))) {
-    goto done;
-  }
-  uint8_t *next = out;
-  size_t avail = ocap;
-  JxlEncoderStatus st;
-  while ((st = JxlEncoderProcessOutput (enc, &next, &avail)) == JXL_ENC_NEED_MORE_OUTPUT) {
-    size_t used = next - out;
-    uint8_t *bigger = realloc (out, ocap * 2);
-    if (!bigger) {
-      goto done;
+  {
+    uint8_t *jxl = NULL;
+    long len = gm_encode (pixels, sdr.width, sdr.height, sdr.p3, peak, orientation, &jxl);
+    if (len > 0) {
+      result = len;
+      memcpy (dst, jxl, result < cap ? result : cap);
     }
-    out = bigger;
-    ocap *= 2;
-    next = out + used;
-    avail = ocap - used;
-  }
-  if (st == JXL_ENC_SUCCESS) {
-    result = next - out;
-    memcpy (dst, out, result < cap ? result : cap);
+    free (jxl);
   }
  done:
-  if (enc) JxlEncoderDestroy (enc);
   if (f) fclose (f);
   free (sdr_data);
   free (gm_data);
   free (sdr.pixels);
   free (gain.pixels);
   free (pixels);
-  free (out);
   return result;
 }

@@ -115,10 +115,11 @@ item), so there's nothing to index and nothing to wait for; a viewer
 shows the full images, with a slideshow.
 
 It needs libjpeg (libjpeg-turbo: `pkg install libjpeg-turbo`), for
-JPEGs with no EXIF thumbnail, and libjxl (`pkg install libjxl`, 0.12 or
-later), for JPEG XL thumbnails.  Generate their interfaces once (and again after
-changing photos/jpegthumb.h or photos/jxlthumb.h), from the top of this
-tree:
+JPEGs with no EXIF thumbnail, libjxl (`pkg install libjxl`, 0.12 or
+later), for JPEG XL thumbnails, and libheif (`pkg install libheif`),
+for iPhone HDR.  Generate their interfaces once (and again after
+changing photos/jpegthumb.h, photos/jxlthumb.h, photos/gainmap.h or
+photos/heifgain.h), from the top of this tree:
 
     $ IRKENLIB=<irken tree> <irken tree>/ffi/gen/genffi -gen ffi/jpegthumb.ffi
     $ IRKENLIB=<irken tree> <irken tree>/ffi/gen/genffi -gen ffi/jxlthumb.ffi
@@ -169,6 +170,16 @@ thumbnails and images are converted to JPEG with libheif's heif-dec
 (-heif-dec <command>; called as `<command> -q 85 in.heic out.jpg`), and
 the results kept in <dir>, which can be emptied at any time.  Without
 -cache, HEICs are sent as they are.
+
+An iPhone's HEIC is HDR too, Apple's way: its gain map is an auxiliary
+image, HEVC-coded like the image, and how much to apply comes from two
+tags in the MakerNote, through a formula Apple published ("Applying
+Apple HDR effect to your photos").  With -cache, these are made HDR
+JPEG XL images instead (photos/heifgain.c, with libheif and libjxl;
+heif-dec isn't needed for them): the thumbnail from the file's own
+thumbnail item (~40ms), and the full image (~1s, the JPEG XL encode
+split over threads).  So iPhone photos are HDR in any browser with JPEG
+XL, not just Safari.
 
 The links at the top right, and [ and ], go to the directories before
 and after this one.  In the viewer: arrows (or click/swipe) move, space

@@ -8,6 +8,10 @@
 ;;  data and properties (hvcC, ispe, colr, irot...) in a new container.
 ;;  only browsers that decode HEIC (Safari) can show those, as with the
 ;;  full images.
+;;
+;; an iPhone's HEIC also has a gain map, which makes it HDR: whether
+;;  there is one, and the image's orientation, are found here, for
+;;  photos/heifgain.c (which decodes it all with libheif).
 
 ;; --------------------------------------------------------------------------------
 ;; boxes
@@ -370,3 +374,64 @@
                   (heif/item-data path meta info thumb)))))))
    except
    (:Exif/Bad _) -> (maybe:no)))
+
+;; --------------------------------------------------------------------------------
+;; HDR: an iPhone's HEIC has a gain map, an auxiliary image of the
+;;  primary one (photos/heifgain.c applies it).
+
+(define apple-gain-map-type "urn:com:apple:photo:2020:aux:hdrgainmap")
+
+;; the NUL-terminated string at s[start:], before <end>.
+(define (bytes/cstring s start end)
+  (let loop ((i start))
+    (if (or (>= i end) (= 0 (bytes/u8 s i)))
+        (substring s start i)
+        (loop (+ i 1)))))
+
+;; item <id>'s auxiliary type (its auxC property: a FullBox), or "".
+(define (heif/aux-type meta info id)
+  (let loop ((props (heif/item-props info id)))
+    (match props with
+      () -> ""
+      (n . tl)
+      -> (if (string=? (heif/prop-type info n) "auxC")
+             (let ((box info.props[(- n 1)]))
+               (bytes/cstring meta (+ box.body 4) box.end))
+             (loop tl)))))
+
+(define (heif/apple-gain-map? meta info)
+  (let loop ((aux (heif/refs-to info "auxl" info.primary)))
+    (match aux with
+      () -> #f
+      (id . tl) -> (or (string=? (heif/aux-type meta info id) apple-gain-map-type)
+                       (loop tl)))))
+
+;; the primary image's rotation and mirroring (its irot and imir
+;;  properties, applied in order), as an EXIF orientation.  kept as a
+;;  rotation (<rot> quarter turns anticlockwise) followed by a mirror
+;;  image left to right (if <mirror>).
+(define (heif/orientation meta info)
+  (let ((rot 0)
+        (mirror #f))
+    (for-list n (heif/item-props info info.primary)
+      (let ((type (heif/prop-type info n))
+            (box info.props[(- n 1)]))
+        (cond ((string=? type "irot")
+               ;; (a turn after a mirror image is the other way round.)
+               (let ((a (logand (bytes/u8 meta box.body) 3)))
+                 (set! rot (logand (if mirror (- rot a) (+ rot a)) 3))))
+              ((string=? type "imir")
+               ;; axis 1: top to bottom, which is left to right, turned
+               ;;  twice.
+               (when (= 1 (logand (bytes/u8 meta box.body) 1))
+                 (set! rot (logand (+ rot 2) 3)))
+               (set! mirror (not mirror))))))
+    (match mirror rot with
+      #f 0 -> 1
+      #f 1 -> 8
+      #f 2 -> 3
+      #f _ -> 6
+      #t 0 -> 2
+      #t 1 -> 7
+      #t 2 -> 4
+      #t _ -> 5)))

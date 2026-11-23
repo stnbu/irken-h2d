@@ -6,12 +6,14 @@
 ;;   /t/<file>     a thumbnail: an Ultra HDR JPEG's, made HDR with its gain
 ;;                 map (photos/ultrahdr.scm); a JPEG's EXIF thumbnail (with its
 ;;                 orientation), or else the JPEG decoded at 1/8 scale
-;;                 (photos/jpegscale.scm); a HEIC's thumbnail item; a raw
+;;                 (photos/jpegscale.scm); a HEIC's thumbnail item (an
+;;                 iPhone's, made HDR with its gain map, with -cache); a raw
 ;;                 file's smallest JPEG preview (photos/raw.scm); or else
 ;;                 the file
 ;;                 (JPEG XL: libjxl's decode of its first 1/8th,
 ;;                 photos/jxl.scm)
-;;   /i/<file>     the file itself (a raw file: its biggest preview)
+;;   /i/<file>     the file itself (a raw file: its biggest preview; a HEIC,
+;;                 with -cache: converted, to JPEG XL if it has a gain map)
 ;;   /x/<file>     what we know about the file, as JSON
 ;;
 ;; a directory is listed when it's asked for, and JPEG thumbnails are
@@ -98,9 +100,12 @@
                                   (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
                                   (maybe:no) -> (maybe:no)))))
           ((heif-extension? ext)
-           (match (heif/thumbnail path) with
-             (maybe:yes data) -> (maybe:yes (:tuple "image/heic" data))
-             (maybe:no) -> (maybe:no)))
+           (match (heif-hdr-thumbnail path info) with
+             (maybe:yes data) -> (maybe:yes (:tuple "image/jxl" data))
+             (maybe:no)
+             -> (match (heif/thumbnail path) with
+                  (maybe:yes data) -> (maybe:yes (:tuple "image/heic" data))
+                  (maybe:no) -> (maybe:no))))
           ((raw-extension? ext)
            (match (raw-thumbnail path info) with
              (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
@@ -130,6 +135,55 @@
                                (maybe:no) -> 1)))
             (ultrahdr/thumbnail path gm 320 orientation))))
     (maybe:no) -> (maybe:no)))
+
+;; --------------------------------------------------------------------------------
+;; iPhone HEICs with gain maps (with -cache): made HDR by libheif and
+;;  libjxl (photos/heifgain.c), as JPEG XL images.  a thumbnail, from the
+;;  file's own thumbnail item, takes ~40ms; a full image ~1s.
+
+(define (heif-hdr? path)
+  (and (caching?)
+       (heif-extension? (extension path))
+       (try
+        (let (((meta info) (heif/read path)))
+          (heif/apple-gain-map? meta info))
+        except
+        (:Exif/Bad _) -> #f)))
+
+;; HEIC <path> made HDR, into the file <dst>: <target> on its longest
+;;  side, or 0 for the full image.
+(define (heif-hdr-jxl path target dst)
+  (try
+   (let (((meta info) (heif/read path))
+         (n (jxlthumb/hg_jxl (cstring path) target (heif/orientation meta info) (cstring dst))))
+     (if (> n 0)
+         #t
+         (begin
+           (debugf "heif-hdr-jxl " path ": failed\n")
+           #f)))
+   except
+   (:Exif/Bad _) -> #f))
+
+(define (heif-hdr-thumbnail path info)
+  (if (not (heif-hdr? path))
+      (maybe:no)
+      (cached-thumbnail
+       path info "-x.jxl"
+       (lambda ()
+         (let ((tmp (cache-name path info "-x.new")))
+           (if (heif-hdr-jxl path 320 tmp)
+               (let ((data (read-at tmp (let ((i (stat tmp))) i.size) 0)))
+                 (unlink tmp)
+                 (maybe:yes data))
+               (maybe:no)))))))
+
+;; the full image: JPEG XL if it can be, or else JPEG (heif-dec's).
+(define (heif-full-image path info)
+  (let ((dst (cache-name path info "-f.jxl")))
+    (if (or (isfile? dst)
+            (and (heif-hdr? path) (heif-hdr-jxl path 0 dst)))
+        (maybe:yes dst)
+        (heif-full-jpeg path info))))
 
 ;; a JPEG XL image's thumbnail, made by libjxl (and kept, with -cache):
 ;;  a JPEG XL image too, so an HDR image's is HDR.  if its orientation is
@@ -249,7 +303,7 @@
 (define (send-image request path info)
   (let ((ext (extension path)))
     (cond ((and (caching?) (heif-extension? ext))
-           (send-converted request path info heif-full-jpeg))
+           (send-converted request path info heif-full-image))
           ((jpeg-extension? ext)
            (match (jpeg/read-exif path) with
              (maybe:yes exif)
@@ -341,7 +395,7 @@
           (request.send-with-generator (patched-file-generator path offset bytes))))))
 
 (define (send-thumbnail request path info)
-  (if (and (caching?) (heif-extension? (extension path)))
+  (if (and (caching?) (heif-extension? (extension path)) (not (heif-hdr? path)))
       (send-converted request path info heif-thumbnail-jpeg)
       (send-native-thumbnail request path info)))
 
@@ -383,7 +437,8 @@
 (define (jxl-thumbnail? path)
   (let ((ext (extension path)))
     (or (jxl-extension? ext)
-        (and (jpeg-extension? ext) (ultrahdr? path)))))
+        (and (jpeg-extension? ext) (ultrahdr? path))
+        (heif-hdr? path))))
 
 ;; (the "t" keeps a browser from holding on to what it got from /t/
 ;;  before there were scaled thumbnails: the whole file, with the file's
