@@ -157,6 +157,13 @@ orientation tag was stale when it was recompressed has the stale
 orientation in its codestream header too, so that's set to 1 as the
 file is sent, as for JPEGs.
 
+"Ultra HDR" JPEGs (Pixel phones, Android) are SDR JPEGs with a gain map
+appended, found through their MPF segment, and described by its XMP
+(photos/ultrahdr.scm).  Chrome shows them in HDR as they are; their
+thumbnails are made HDR (photos/gainmap.c): the image and the gain map
+are decoded at 1/8 scale by libjpeg, the gain map applied, and the
+result encoded as a JPEG XL image (PQ, SDR white at 203 nits).
+
 Browsers other than Safari can't show HEIC: with -cache <dir>, HEIC
 thumbnails and images are converted to JPEG with libheif's heif-dec
 (-heif-dec <command>; called as `<command> -q 85 in.heic out.jpg`), and

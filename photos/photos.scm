@@ -3,7 +3,8 @@
 ;; irken-photos: browse a photo archive over HTTP/2.
 ;;
 ;;   /b/<dir>/     a page of thumbnails for <dir>, with a viewer and slideshow
-;;   /t/<file>     a thumbnail: a JPEG's EXIF thumbnail (with its
+;;   /t/<file>     a thumbnail: an Ultra HDR JPEG's, made HDR with its gain
+;;                 map (photos/ultrahdr.scm); a JPEG's EXIF thumbnail (with its
 ;;                 orientation), or else the JPEG decoded at 1/8 scale
 ;;                 (photos/jpegscale.scm); a HEIC's thumbnail item; a raw
 ;;                 file's smallest JPEG preview (photos/raw.scm); or else
@@ -27,6 +28,7 @@
 (require "photos/jpegscale.scm")
 (require "photos/raw.scm")
 (require "photos/jxl.scm")
+(require "photos/ultrahdr.scm")
 (require "photos/page.scm")
 (require "lib/codecs/hex.scm")
 
@@ -87,11 +89,14 @@
 (define (thumbnail path info)
   (let ((ext (extension path)))
     (cond ((jpeg-extension? ext)
-           (match (jpeg/thumbnail path) with
-             (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
-             (maybe:no) -> (match (scaled-thumbnail path info) with
-                             (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
-                             (maybe:no) -> (maybe:no))))
+           (match (ultrahdr-thumbnail path info) with
+             (maybe:yes data) -> (maybe:yes (:tuple "image/jxl" data))
+             (maybe:no)
+             -> (match (jpeg/thumbnail path) with
+                  (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
+                  (maybe:no) -> (match (scaled-thumbnail path info) with
+                                  (maybe:yes data) -> (maybe:yes (:tuple "image/jpeg" data))
+                                  (maybe:no) -> (maybe:no)))))
           ((heif-extension? ext)
            (match (heif/thumbnail path) with
              (maybe:yes data) -> (maybe:yes (:tuple "image/heic" data))
@@ -105,6 +110,26 @@
              (maybe:yes data) -> (maybe:yes (:tuple "image/jxl" data))
              (maybe:no) -> (maybe:no)))
           (else (maybe:no)))))
+
+;; does the JPEG have a gain map (is it "Ultra HDR")?
+(define (ultrahdr? path)
+  (match (ultrahdr/gain-map path) with
+    (maybe:yes _) -> #t
+    (maybe:no) -> #f))
+
+;; an Ultra HDR JPEG's thumbnail, made HDR with its gain map, as a JPEG
+;;  XL image (and kept, with -cache).
+(define (ultrahdr-thumbnail path info)
+  (match (ultrahdr/gain-map path) with
+    (maybe:yes gm)
+    -> (cached-thumbnail
+        path info "-x.jxl"
+        (lambda ()
+          (let ((orientation (match (jpeg/read-exif path) with
+                               (maybe:yes exif) -> (if exif.stale 1 exif.orientation)
+                               (maybe:no) -> 1)))
+            (ultrahdr/thumbnail path gm 320 orientation))))
+    (maybe:no) -> (maybe:no)))
 
 ;; a JPEG XL image's thumbnail, made by libjxl (and kept, with -cache):
 ;;  a JPEG XL image too, so an HDR image's is HDR.  if its orientation is
@@ -354,13 +379,19 @@
                    (maybe:yes data))
               (maybe:no) -> (maybe:no))))))
 
+;; is its thumbnail JPEG XL (an HDR one, perhaps)?
+(define (jxl-thumbnail? path)
+  (let ((ext (extension path)))
+    (or (jxl-extension? ext)
+        (and (jpeg-extension? ext) (ultrahdr? path)))))
+
 ;; (the "t" keeps a browser from holding on to what it got from /t/
 ;;  before there were scaled thumbnails: the whole file, with the file's
 ;;  etag; "tx", the JPEG thumbnails of JPEG XL images there were before
 ;;  they were JPEG XL.)
 (define (send-native-thumbnail request path info)
   (let ((etag (format "W/\"" (int info.mtime) "." (int info.size)
-                      (if (jxl-extension? (extension path)) ".tx" ".t") "\"")))
+                      (if (jxl-thumbnail? path) ".tx" ".t") "\"")))
     (if (etag-matches? request etag)
         (request.send-headers "304" (list (:tuple "etag" etag) cache-control) #f)
         (match (thumbnail path info) with

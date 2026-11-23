@@ -1,18 +1,19 @@
 ;; -*- Mode: Irken -*-
 
-;; photos/jxlthumb.c: thumbnails of JPEG XL images, with libjxl.
-;;  jxlthumb.c is compiled into the program.
+;; photos/jxlthumb.c: thumbnails of JPEG XL images, with libjxl; and
+;;  photos/gainmap.c: HDR thumbnails of JPEGs with gain maps, with libjpeg
+;;  and libjxl.  both are compiled into the program.
 ;;  generate the interface (ffi/jxlthumb_ffi.scm) from the top of the
 ;;  tree:
 ;;
 ;;    $ IRKENLIB=<irken tree> <irken tree>/ffi/gen/genffi -gen ffi/jxlthumb.ffi
 
 (jxlthumb
- (includes "photos/jxlthumb.h")
+ (includes "photos/jxlthumb.h" "photos/gainmap.h")
  (cflags (%platform Darwin "-I/opt/homebrew/include -I." else "-I/usr/local/include -I."))
- (lflags (%platform Darwin "-L/opt/homebrew/lib photos/jxlthumb.c -ljxl"
-                    else "-L/usr/local/lib photos/jxlthumb.c -ljxl"))
+ (lflags (%platform Darwin "-L/opt/homebrew/lib photos/jxlthumb.c photos/gainmap.c -ljxl -ljpeg -lm"
+                    else "-L/usr/local/lib photos/jxlthumb.c photos/gainmap.c -ljxl -ljpeg -lm"))
  (constants)
  (structs)
- (sigs jx_open jx_step jx_size jx_copy jx_error jx_close jx_exif)
+ (sigs jx_open jx_step jx_size jx_copy jx_error jx_close jx_exif gm_thumbnail)
  )
