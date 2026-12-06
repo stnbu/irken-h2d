@@ -142,7 +142,7 @@
         (when-maybe sock http-sock
           (poller/fork (lambda () (serve-redirect sock acme-dir))))
         (reload-on-sighup creds cert key log)
-        (serve main-sock (h2-channel handler creds '("h2"))))
+        (serve main-sock (h2-channel handler creds #t)))
       (poller/wait-and-schedule))))
 
 ;; don't let SIGPIPE take down the server.

@@ -29,6 +29,29 @@ and certificates read, it becomes that user, with that user's groups
 only, and there's no way back to root.  The certificate, key and users
 file must then be readable by that user, for SIGHUP reloads.
 
+HTTP/1.1, for search engines
+----------------------------
+
+The server speaks HTTP/2 only, which keeps out most of the bots that
+come by, except to search engines' crawlers: Googlebot crawls over
+HTTP/1.1 unless it decides HTTP/2 is worth it, so an HTTP/2-only site
+drops out of Google.  A client that doesn't offer h2 (in ALPN) gets
+HTTP/1.1 if its address checks out as Google's or Bing's crawler: its
+PTR name is under googlebot.com, google.com or search.msn.com, and that
+name's A records include the address (the check Google and Bing
+document; a PTR record alone proves nothing).  Anyone else is refused,
+as before.  The check is made only for clients that don't offer h2, so
+browsers never wait for it, and its answers are cached for an hour.
+/status/ shows "http/1.1 for <name>" for those connections, and the
+server logs each crawler it verifies.
+
+The nameserver is the first one in /etc/resolv.conf.  For testing,
+IRKEN_H2D_DNS=ip[:port] names another: t-crawler-dns.py is one with
+made-up records (see t-crawler.scm).
+
+To check that Google gets in: Search Console's URL Inspection, "Test
+live URL".
+
 Status page and logging
 -----------------------
 

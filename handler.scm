@@ -169,6 +169,7 @@
           (conn-event:h2-error s)         -> (push! r (format "h2-error: " (string s)))
           (conn-event:os-error s)         -> (push! r (format "os-error: " (string s)))
           (conn-event:tls-good sexp)      -> (push! r (format "good tls"))
+          (conn-event:http1 name)         -> (push! r (format "http/1.1 for " name))
           (conn-event:redirect s)         -> (push! r (format "http: " s))
           _                               -> #u))
       (string-join (reverse r) ", ")))
@@ -177,6 +178,7 @@
     (let loop ((events events))
       (match events with
         ((conn-event:tls-good exp) . tl) -> (maybe:yes exp)
+        ((conn-event:tls-hello exp) . tl) -> (maybe:yes exp)
         (hd . tl) -> (loop tl)
         () -> (maybe:no)
         )))

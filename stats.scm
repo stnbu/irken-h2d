@@ -23,6 +23,10 @@
   (:h2-error string)
   (:os-error string)
   (:tls-good sexp)
+  ;; a failed handshake: what the client sent
+  (:tls-hello sexp)
+  ;; HTTP/1.1, for this verified crawler
+  (:http1 string)
   (:h2-request (list (:tuple string string)))
   ;; for the port 80 redirector
   (:redirect string)

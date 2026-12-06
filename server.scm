@@ -24,6 +24,8 @@
 (require "login.scm")
 (require "timestamp.scm")
 (require "dns.scm") ;; for ptr lookups
+(require "crawler.scm")
+(require "doom/http/h1server.scm")
 
 (define (send-status request code)
   (debugf "=> " (ansi red code) " " (string (if-maybe p (lookup-header ":path" request.headers) p "none")) "\n")
@@ -60,26 +62,51 @@
     -> #u
     ))
 
+;; which protocol a client gets (ALPN): h2 if it offers it.  otherwise,
+;;  with <crawlers?>, HTTP/1.1 for a verified search-engine crawler (see
+;;  crawler.scm) that offers it or no ALPN at all.  anyone else is
+;;  refused.
+(define (h2d-alpn-chooser addr stat crawlers?)
+  (define (http1-for-crawlers)
+    (if crawlers?
+        (match (crawler/verify addr) with
+          (maybe:yes name)
+          -> (begin
+               (note-event stat (conn-event:http1 name))
+               (maybe:yes "http/1.1"))
+          (maybe:no) -> (maybe:no))
+        (maybe:no)))
+  (lambda (mclient)
+    (match mclient with
+      (maybe:yes protos)
+      -> (cond ((member? "h2" protos string=?) (maybe:yes "h2"))
+               ((member? "http/1.1" protos string=?) (http1-for-crawlers))
+               (else (maybe:no)))
+      (maybe:no) -> (http1-for-crawlers))))
+
 ;; <creds> is {x509s skey}: each connection uses the current ones (see
-;;  reload-on-sighup).
-(define (h2-channel h2-handler creds alpns)
+;;  reload-on-sighup).  <crawlers?>: offer HTTP/1.1 to verified crawlers.
+(define (h2-channel h2-handler creds crawlers?)
   (lambda (addr sockfun)
     (poller/fork
      (lambda ()
        (let ((stat (*stats*.add addr)))
          (try
-          (let ((sock (tls13/make-channel sockfun creds.x509s creds.skey alpns)))
+          (let ((sock (tls13/make-channel* sockfun creds.x509s creds.skey
+                                           (h2d-alpn-chooser addr stat crawlers?)))
+                ;; each request is recorded against this connection's
+                ;;  entry (not looked up by address: another connection may
+                ;;  share it, e.g. one to port 80 from the same source port).
+                (handler (lambda (request)
+                           (note-event stat (conn-event:h2-request request.headers))
+                           (h2-handler request))))
             (note-event stat (conn-event:tls-good (sock.get-info)))
             (try
             (try
-             ;; create and invoke h2 read-frames loop.  each request is
-             ;;  recorded against this connection's entry (not looked up by
-             ;;  address: another connection may share it, e.g. one to
-             ;;  port 80 from the same source port).
-             ((make-h2-conn addr sock
-                            (lambda (request)
-                              (note-event stat (conn-event:h2-request request.headers))
-                              (h2-handler request))))
+             ;; serve requests until the client is done.
+             (if (string=? (sock.get-alpn) "http/1.1")
+                 ((make-h1-conn addr sock handler))
+                 ((make-h2-conn addr sock handler)))
              except
              (:Doom/EOF _)
              -> (note-event stat (conn-event:os-error "eof"))
@@ -89,9 +116,9 @@
              -> (note-event stat (conn-event:h2-error "bad-preface"))
              (:TLS/Alert kind what)
              -> (note-event stat (conn-event:tls-error (maybe:yes kind) what))
-             (:TLS/Failed (maybe:yes desc))
+             (:TLS/Failed (maybe:yes desc) _)
              -> (note-event stat (conn-event:tls-error (maybe:yes desc) ""))
-             (:TLS/Failed (maybe:no))
+             (:TLS/Failed (maybe:no) _)
              -> (note-event stat (conn-event:tls-error (maybe:no) "fail/1"))
              (:OSError n)
              -> (note-event stat (conn-event:os-error (strerror n)))
@@ -107,8 +134,11 @@
             (sock.set-closed)
             (sock.close))
           except
-          (:TLS/Failed mdesc)
-          -> (note-event stat (conn-event:tls-error mdesc "fail"))
+          (:TLS/Failed mdesc hello)
+          -> (begin
+               ;; what the client sent, for /status.
+               (note-event stat (conn-event:tls-hello hello))
+               (note-event stat (conn-event:tls-error mdesc "fail")))
           (:OSError n)
           -> (note-event stat (conn-event:os-error (strerror n)))
           )
@@ -344,5 +374,5 @@
          (:Posix/NoSuchUser _) -> (startup-failed (format "no such user: " name))
          (:Posix/StillRoot _) -> (startup-failed (format "still root after becoming " name))))
       (reload-on-sighup creds cert key log)
-      (serve sock (h2-channel handler creds '("h2"))))
+      (serve sock (h2-channel handler creds #f)))
     (poller/wait-and-schedule)))

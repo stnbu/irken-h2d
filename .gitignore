@@ -12,6 +12,7 @@
 /t-auth
 /t-decode-timestamp
 /t-lookup-month
+/t-crawler
 /photos/photos
 /ffi/*_ffi.scm
 !/photos/jpegthumb.c
