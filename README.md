@@ -45,9 +45,10 @@ browsers never wait for it, and its answers are cached for an hour.
 /status/ shows "http/1.1 for <name>" for those connections, and the
 server logs each crawler it verifies.
 
-The nameserver is the first one in /etc/resolv.conf.  For testing,
-IRKEN_H2D_DNS=ip[:port] names another: t-crawler-dns.py is one with
-made-up records (see t-crawler.scm).
+The DNS lookups, for this and for the host names on /status/, go to
+the nameserver in /etc/resolv.conf (stubdns.scm): it does the recursion
+and caching.  For testing, IRKEN_H2D_DNS=ip[:port] names another:
+t-crawler-dns.py is one with made-up records (see t-crawler.scm).
 
 To check that Google gets in: Search Console's URL Inspection, "Test
 live URL".

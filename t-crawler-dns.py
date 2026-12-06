@@ -1,6 +1,7 @@
 # a nameserver with made-up records, for t-crawler.scm (and for trying
-#  irken-h2d's HTTP/1.1-for-crawlers by hand: 127.0.0.1 is
-#  "test.googlebot.com" here, and 127.0.0.2 has no name):
+#  irken-h2d's HTTP/1.1-for-crawlers and /status names by hand:
+#  127.0.0.1 is "test.googlebot.com" here, 127.0.0.2 has no name, and
+#  127.0.0.3's reverse name is a CNAME, to "aliased.example.net"):
 #
 #   $ python3 t-crawler-dns.py 5353 &
 #   $ IRKEN_H2D_DNS=127.0.0.1:5353 ./t-crawler
@@ -8,7 +9,7 @@
 # needs dnslib (pip install dnslib).
 
 import sys, socket
-from dnslib import DNSRecord, RR, QTYPE, PTR, A
+from dnslib import DNSRecord, RR, QTYPE, PTR, A, CNAME
 zone = {
   ('1.66.249.66.in-addr.arpa', 'PTR'): PTR('crawl-66-249-66-1.googlebot.com'),
   ('crawl-66-249-66-1.googlebot.com', 'A'): A('66.249.66.1'),
@@ -26,6 +27,10 @@ zone = {
   # localhost, for the end-to-end test
   ('1.0.0.127.in-addr.arpa', 'PTR'): PTR('test.googlebot.com'),
   ('test.googlebot.com', 'A'): A('127.0.0.1'),
+  # rfc2317: the reverse name is a CNAME, answered alone (as a
+  #  nameserver that doesn't follow it would)
+  ('3.0.0.127.in-addr.arpa', 'CNAME'): CNAME('3.0-25.0.0.127.in-addr.arpa'),
+  ('3.0-25.0.0.127.in-addr.arpa', 'PTR'): PTR('aliased.example.net'),
 }
 silent = {'9.9.9.9.in-addr.arpa'}   # never answered: a timeout
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -38,6 +43,8 @@ while True:
     r = q.reply()
     if (name, qt) in zone:
         r.add_answer(RR(name, q.q.qtype, rdata=zone[(name, qt)], ttl=60))
+    elif (name, 'CNAME') in zone:
+        r.add_answer(RR(name, QTYPE.CNAME, rdata=zone[(name, 'CNAME')], ttl=60))
     else:
         r.header.rcode = 3
     s.sendto(r.pack(), addr)

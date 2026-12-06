@@ -29,6 +29,7 @@
    (show "40.77.167.50:1234")  ;; Bingbot
    (show "5.5.5.5:1234")       ;; evilgooglebot.com isn't googlebot.com
    (show "9.9.9.9:1234")       ;; no answer: a timeout
+   (printf (join "," (stub/ptr-names "127.0.0.3")) "\n")  ;; a CNAME'd reverse name, followed
    (show "[::1]:1234")         ;; not IPv4
    (%exit #f 0)))
 (poller/wait-and-schedule)
@@ -42,4 +43,5 @@
 ;; => 40.77.167.50:1234 -> msnbot-40-77-167-50.search.msn.com
 ;; => 5.5.5.5:1234 -> no
 ;; => 9.9.9.9:1234 -> no
+;; => aliased.example.net
 ;; => [::1]:1234 -> no

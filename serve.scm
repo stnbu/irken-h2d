@@ -96,7 +96,7 @@
     (when-maybe v (get-bool-opt opts 'd) (set! *debugf* v))
     ;; the runtime's GC messages (on stderr, so also in syslog) too.
     (set-verbose-gc *debugf*)
-    (set! *dnscache* (dnscache/make "127.0.0.1" 1000))
+    (set! *dnscache* (dnscache/make 1000))
 
     (let ((creds (try
                   (load-creds cert key)
