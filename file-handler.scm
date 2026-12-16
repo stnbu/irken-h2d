@@ -49,6 +49,36 @@
   (set/member? compressible-mime-type-set string-cmp t)
   )
 
+;; does the client take "deflate"?  Accept-Encoding: "gzip, deflate, br",
+;;  maybe with weights ("deflate;q=0.5"); q=0 means no, and "*" stands
+;;  for any coding not named.  no header at all: no.  (rfc9110 12.5.3)
+(define (accepts-deflate? headers)
+  (define (refused? params)
+    (match params with
+      () -> #f
+      (p . rest) -> (let ((p (downcase (string-trim-both p))))
+                      (or (and (starts-with p "q=")
+                               (every? (lambda (ch) (or (char=? ch #\0) (char=? ch #\.)))
+                                       (string->list (substring p 2 (string-length p)))))
+                          (refused? rest)))))
+  (match (lookup-header "accept-encoding" headers) with
+    (maybe:no) -> #f
+    (maybe:yes v)
+    -> (let ((deflate (maybe:no))
+             (star (maybe:no)))
+         (for-list item (string-split v #\,)
+           (match (string-split item #\;) with
+             (coding . params)
+             -> (let ((coding (downcase (string-trim-both coding))))
+                  (cond ((string=? coding "deflate") (set! deflate (maybe:yes (not (refused? params)))))
+                        ((string=? coding "*") (set! star (maybe:yes (not (refused? params)))))
+                        (else #u)))
+             _ -> #u))
+         (match deflate star with
+           (maybe:yes ok) _ -> ok
+           (maybe:no) (maybe:yes ok) -> ok
+           (maybe:no) (maybe:no) -> #f))))
+
 (define table-css
   "body { font-family: monospace; }
   tr:nth-child(odd) {
@@ -169,19 +199,23 @@
     (let ((info (stat full-path))
           (mime-type (get-mime-type full-path))
           (etag (format-etag info))
-          (compress? (compress-mime-type? mime-type))
-          ;;(compress? #f)
-	  (headers (list (:tuple "content-type" mime-type)
-                         (:tuple "etag" etag)
-                         (:tuple "expires" (get-expires-header))
-                         ;; XXX this header refers to the possibly-compressed length,
-                         ;;     which confuses safari...
-			 ;;(:tuple "content-length" (int->string info.size))
-                         )))
+          (compressible? (compress-mime-type? mime-type))
+          ;; deflated on the fly, if the client takes it.
+          (compress? (and compressible? (accepts-deflate? request.headers)))
+	  (headers (append
+                    (list (:tuple "content-type" mime-type)
+                          (:tuple "etag" etag)
+                          (:tuple "expires" (get-expires-header)))
+                    ;; caches must keep the deflated and plain copies apart.
+                    (if compressible? (list (:tuple "vary" "accept-encoding")) (list:nil)))))
       (if (file-newer? request info)
           (let ((fgen0 (file-closing-generator full-path))
                 (fgen1 (if compress? (apply-zlib-encoding fgen0) fgen0))
-                (headers0 (if compress? (list:cons (:tuple "content-encoding" "deflate") headers) headers)))
+                ;; deflated: we don't know the length until it's sent.  plain:
+                ;;  the file's size, so the client can show progress.
+                (headers0 (if compress?
+                              (list:cons (:tuple "content-encoding" "deflate") headers)
+                              (list:cons (:tuple "content-length" (int->string info.size)) headers))))
             ;; this triggers a bug/fault that I think happens when capturing a continuation
             ;;    in `set!`.  avoided by using let bindings instead.
             (request.send-headers "200" headers0 #t)
